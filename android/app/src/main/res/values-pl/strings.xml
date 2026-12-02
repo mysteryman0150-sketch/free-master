@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Free Master</string>
+    <string name="add_vm">Dodaj VM</string>
+    <string name="no_vms">Brak wirtualnych systemów.</string>
+    <string name="start">Uruchom</string>
+    <string name="stop">Zatrzymaj</string>
+    <string name="pause">Wstrzymaj</string>
+    <string name="resume">Wznów</string>
+    <string name="delete">Usuń</string>
+    <string name="ram_used">Użyta pamięć RAM: %1$d / %2$d MB</string>
+    <string name="engine_missing">Silnik uruchamiający gościnny Android nie jest jeszcze zaimplementowany.</string>
+</resources>

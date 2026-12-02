@@ -1,0 +1,19 @@
+[package]
+name = "free_master_core"
+version = "0.1.0"
+edition = "2021"
+description = "Free Master core: VM registry, app isolation profiles, resource budget, C ABI"
+license = "MIT"
+
+# Zero external dependencies on purpose: builds offline and stays small.
+[dependencies]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "unwind" # ffi.rs relies on catch_unwind at the C boundary
+strip = true
