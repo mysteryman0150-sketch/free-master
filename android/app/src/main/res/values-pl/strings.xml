@@ -10,4 +10,45 @@
     <string name="delete">Usuń</string>
     <string name="ram_used">Użyta pamięć RAM: %1$d / %2$d MB</string>
     <string name="engine_missing">Silnik uruchamiający gościnny Android nie jest jeszcze zaimplementowany.</string>
+
+    <string name="settings">Ustawienia</string>
+    <string name="settings_locked">Zatrzymaj VM, aby zmienić jego ustawienia.</string>
+    <string name="save">Zapisz</string>
+    <string name="cancel">Anuluj</string>
+    <string name="name">Nazwa</string>
+
+    <string name="preset_balanced">Zrównoważony</string>
+    <string name="preset_performance">Wydajność</string>
+    <string name="preset_battery">Oszczędzanie baterii</string>
+
+    <string name="s_android">Wersja Androida</string>
+    <string name="s_renderer">Renderer</string>
+    <string name="s_cpu_priority">Priorytet CPU</string>
+    <string name="s_network">Sieć</string>
+    <string name="s_gps">GPS</string>
+    <string name="s_ram">Pamięć RAM</string>
+    <string name="s_cores">Rdzenie CPU</string>
+    <string name="s_fps">Maks. FPS</string>
+    <string name="s_dpi">DPI</string>
+    <string name="s_width">Szerokość ekranu</string>
+    <string name="s_height">Wysokość ekranu</string>
+    <string name="s_storage">Limit dysku</string>
+    <string name="s_idle_pause">Auto-pauza przy bezczynności, sekundy (0 = wyłączona)</string>
+    <string name="s_battery_saver">Ogranicz FPS poniżej procentu baterii (0 = wyłączone)</string>
+    <string name="s_background">Działaj w tle</string>
+    <string name="s_audio">Dźwięk</string>
+    <string name="s_clipboard">Wspólny schowek</string>
+    <string name="s_shared_folder">Wspólny folder</string>
+    <string name="s_auto_start">Uruchamiaj automatycznie</string>
+    <string name="s_thermal">Zwalniaj, gdy telefon się grzeje</string>
+    <string name="s_trim">Zwalniaj pamięć po wstrzymaniu</string>
+
+    <string name="opt_low">Niski</string>
+    <string name="opt_normal">Normalny</string>
+    <string name="opt_high">Wysoki</string>
+    <string name="opt_auto">Auto</string>
+    <string name="opt_off">Wyłączony</string>
+    <string name="opt_real">Prawdziwy</string>
+    <string name="net_shared">Współdzielona</string>
+    <string name="net_offline">Bez sieci</string>
 </resources>

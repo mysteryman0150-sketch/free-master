@@ -10,3 +10,4 @@ pub mod error;
 pub mod ffi;
 pub mod json;
 pub mod manager;
+pub mod optimize;

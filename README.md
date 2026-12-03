@@ -8,20 +8,28 @@ To jest oryginalny kod, nie kopia Virtual Master.
 
 | Część | Stan |
 |---|---|
-| Rdzeń w Rust (`core/`): cykl życia VM, limit RAM, limity dysku, profile izolacji aplikacji, zapis/odczyt stanu, C ABI | **Działa, 18 testów przechodzi** (`cargo test`) |
-| Aplikacja Android (`android/`): lista VM, tworzenie, start/pauza/stop/usuwanie, PL + EN | **Napisana, nie zbudowana ani nie uruchomiona** (brak Android SDK w środowisku, w którym powstała) |
+| Rdzeń w Rust (`core/`): cykl życia VM, ustawienia, limity zasobów, reguły optymalizacji, profile izolacji aplikacji, zapis/odczyt stanu, C ABI | **Działa, 29 testów przechodzi** (`cargo test`) |
+| Aplikacja Android (`android/`): lista VM, tworzenie, edycja ustawień, start/pauza/stop/usuwanie, PL + EN | **Buduje się w GitHub Actions**; nie testowana na prawdziwym telefonie |
 | **Silnik uruchamiający gościnny Android** (trait `GuestEngine`) | **NIE ZAIMPLEMENTOWANY.** Przycisk "Uruchom" zwraca błąd "guest engine not implemented yet" |
 
-Czyli: to jest fundament i panel sterowania. Sama wirtualizacja (uruchomienie drugiego Androida, izolacja binder/SELinux, grafika gościa) to najtrudniejsza część i jeszcze jej nie ma.
+Czyli: to jest fundament i panel sterowania. Sama wirtualizacja (uruchomienie drugiego Androida, izolacja binder/SELinux, grafika gościa) to najtrudniejsza część i jeszcze jej nie ma. Wszystkie ustawienia i reguły poniżej są polityką, którą silnik dopiero zacznie stosować.
 
-## Co jest inaczej niż w Virtual Master
+## Wersje Androida i ustawienia VM
 
-- Zero reklam, zero sieci, `allowBackup=false`.
-- Rdzeń w Rust, bez zewnętrznych zależności (kompiluje się offline, mały .so).
-- Globalny **budżet RAM**: nie da się uruchomić VM-ów ponad połowę RAM telefonu (wstrzymane VM-y nadal zajmują pamięć i są liczone).
-- **Limit dysku na VM** i wybór renderera (Auto / Vulkan / GLES) oraz limit FPS per VM, już w konfiguracji.
-- Profil izolacji per aplikacja: ukryj kontakty, SMS, ID urządzenia, blokuj sieć.
-- Wersje gościa: Android 7, 9, 11. Języki: polski i angielski (dodaj kolejne w `res/values-xx/`).
+Wersje gościa: **5, 7, 8, 9, 10, 11, 12, 13** (każda ma minimalne RAM, np. Android 12/13 co najmniej 1536 MB).
+
+Ustawienia każdej VM: pamięć RAM, limit dysku, liczba rdzeni CPU (1-8), priorytet CPU, maks. FPS (15-144), renderer (Auto / Vulkan / OpenGL ES / Software), rozdzielczość i DPI, dźwięk, sieć (współdzielona / bez sieci), GPS (wyłączony / prawdziwy / fałszywy, współrzędne w rdzeniu), wspólny schowek, wspólny folder, działanie w tle, automatyczny start, oraz opcje oszczędzania opisane niżej. Fałszywy GPS ma na razie tylko wsparcie w rdzeniu, bez pól w interfejsie.
+
+## Optymalizacje (w rdzeniu)
+
+- **Budżet RAM:** VM-y razem nie przekroczą połowy pamięci telefonu. Wstrzymane VM-y nadal zajmują pamięć i są liczone.
+- **Presety** (Zrównoważony / Wydajność / Oszczędzanie baterii): dobierają RAM, rdzenie, FPS, rozdzielczość, DPI i priorytet na podstawie tego, co ma telefon.
+- **Zwalnianie przy gorącym telefonie:** gdy system zgłasza ciepło, FPS spada do 45, a przy gorącym do 30, i o połowę rdzenie.
+- **Oszczędzanie baterii:** poniżej wybranego procentu (bez ładowania) FPS jest ograniczany do 30.
+- **Auto-pauza bezczynnych VM:** po wybranym czasie bez aktywności VM jest wstrzymywana (VM działające w tle nie są wstrzymywane). Interfejs liczy bezczynność od uruchomienia; zgłaszanie prawdziwej aktywności użytkownika dojdzie z silnikiem (`fm_touch`).
+- **Zwalnianie pamięci po wstrzymaniu:** hak `trim_memory` w silniku.
+
+Rdzeń wylicza "efektywny FPS" i "efektywne rdzenie" i pokazuje je w interfejsie. Zastosuje je silnik.
 
 ## Budowanie
 
@@ -45,22 +53,23 @@ Wersja `release` wymaga podpisania własnym kluczem; do własnych testów wystar
 
 ### APK, sposób 2: bez instalowania czegokolwiek (GitHub)
 
-Wrzuć cały folder na GitHub. Plik `.github/workflows/build-apk.yml` zbuduje APK w chmurze: zakładka Actions, uruchom "build-apk", po zakończeniu pobierz artefakt `free-master-debug-apk`.
-
-Wersje w Gradle (AGP 8.7.3, Kotlin 2.0.21, Gradle 8.9, Compose BOM 2024.09.00, JNA 5.14.0) nie były testowane. Jeśli Gradle zgłosi problem, podbij je do aktualnych. APK zainstaluje się i pokaże panel, ale przycisk "Uruchom" da błąd, bo silnika gościa nadal nie ma.
+Każdy push uruchamia workflow `.github/workflows/build-apk.yml`: zakładka Actions, ostatnie uruchomienie "build-apk", na dole artefakt `free-master-debug-apk` (w środku `app-debug.apk`). Można go też uruchomić ręcznie (Run workflow).
 
 ## Struktura
 
 ```
-core/src/config.rs    konfiguracja VM i walidacja
-core/src/manager.rs   maszyna stanów, budżet RAM, aplikacje, zapis/odczyt, GuestEngine
-core/src/ffi.rs       C ABI (wołane z Kotlina przez JNA)
-core/src/json.rs      mały zapis JSON dla UI
-android/              aplikacja Compose
+core/src/config.rs     konfiguracja VM, enumy, walidacja, ustawienia jako tekst key=value
+core/src/optimize.rs   presety, efektywny FPS/rdzenie, budżet RAM
+core/src/manager.rs    maszyna stanów, budżet RAM, auto-pauza, aplikacje, zapis/odczyt, GuestEngine
+core/src/ffi.rs        C ABI (wołane z Kotlina przez JNA)
+core/src/json.rs       mały zapis JSON dla UI
+android/               aplikacja Compose
 ```
+
+Format zapisu stanu to v2. Stan zapisany starszą wersją (v1) jest odrzucany i aplikacja zaczyna od pustej listy.
 
 ## Co dalej (kolejność ma sens)
 
 1. Wybrać podejście do silnika: (a) klonowanie na poziomie aplikacji (hooki, jak VirtualApp), (b) Android Virtualization Framework (tylko nowsze telefony), (c) pełny własny kontener. To decyzja, która wyznacza resztę projektu.
 2. Zaimplementować `GuestEngine` dla wybranego podejścia i testować na prawdziwych telefonach.
-3. Dopiero potem rendering, wirtualne kamery, GPS itd.
+3. Dopiero potem rendering, wirtualne kamery, pola do fałszywego GPS w interfejsie itd.

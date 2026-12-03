@@ -1,6 +1,7 @@
-use crate::config::{is_clean_text, AndroidVersion, Renderer, VmConfig};
+use crate::config::{is_clean_text, VmConfig};
 use crate::error::FmError;
 use crate::json;
+use crate::optimize::{self, HostInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmState {
@@ -71,6 +72,8 @@ pub struct Vm {
     pub state: VmState,
     pub used_mb: u32,
     pub last_error: Option<String>,
+    /// Last time (seconds, caller's clock) the user touched this VM; drives auto-pause.
+    pub last_active_secs: Option<u64>,
 }
 
 /// The piece that really runs a guest Android. Not implemented in this repo.
@@ -79,6 +82,11 @@ pub trait GuestEngine {
     fn pause(&mut self, id: u32) -> Result<(), String>;
     fn resume(&mut self, id: u32) -> Result<(), String>;
     fn shutdown(&mut self, id: u32) -> Result<(), String>;
+    /// Release memory of a paused VM. Called after a successful pause when the VM's
+    /// `trim_memory_when_paused` is on. Failures are ignored.
+    fn trim_memory(&mut self, _id: u32) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Placeholder engine: always refuses, with an honest message.
@@ -138,11 +146,20 @@ pub struct Manager {
     next_id: u32,
     max_vms: usize,
     ram_budget_mb: u32,
+    host: HostInfo,
 }
 
 impl Manager {
     pub fn new(engine: Box<dyn GuestEngine>, max_vms: usize, ram_budget_mb: u32) -> Self {
-        Self { engine, vms: Vec::new(), apps: Vec::new(), next_id: 1, max_vms, ram_budget_mb }
+        Self {
+            engine,
+            vms: Vec::new(),
+            apps: Vec::new(),
+            next_id: 1,
+            max_vms,
+            ram_budget_mb,
+            host: HostInfo::default(),
+        }
     }
 
     pub fn vms(&self) -> &[Vm] {
@@ -151,6 +168,15 @@ impl Manager {
 
     pub fn apps(&self) -> &[ClonedApp] {
         &self.apps
+    }
+
+    pub fn host(&self) -> &HostInfo {
+        &self.host
+    }
+
+    /// Latest battery / heat / RAM readings from the phone.
+    pub fn set_host(&mut self, host: HostInfo) {
+        self.host = host;
     }
 
     fn idx(&self, id: u32) -> Result<usize, FmError> {
@@ -183,8 +209,33 @@ impl Manager {
             state: VmState::Stopped,
             used_mb: 0,
             last_error: None,
+            last_active_secs: None,
         });
         Ok(id)
+    }
+
+    /// Creates a VM from defaults plus `key=value;...` settings.
+    pub fn create_vm_kv(&mut self, name: &str, kv: &str) -> Result<u32, FmError> {
+        let mut cfg = VmConfig { name: name.to_string(), ..VmConfig::default() };
+        cfg.apply_kv(kv)?;
+        self.create_vm(cfg)
+    }
+
+    /// Changes settings of a stopped VM (name stays). All-or-nothing.
+    pub fn update_vm_kv(&mut self, id: u32, kv: &str) -> Result<(), FmError> {
+        let i = self.idx(id)?;
+        if !matches!(self.vms[i].state, VmState::Stopped | VmState::Error) {
+            return Err(FmError::NotStopped(id));
+        }
+        let mut cfg = self.vms[i].config.clone();
+        cfg.apply_kv(kv)?;
+        cfg.validate()?;
+        let used = self.vms[i].used_mb;
+        if used > cfg.storage_limit_mb {
+            return Err(FmError::QuotaExceeded { limit_mb: cfg.storage_limit_mb, wanted_mb: used });
+        }
+        self.vms[i].config = cfg;
+        Ok(())
     }
 
     pub fn delete_vm(&mut self, id: u32) -> Result<(), FmError> {
@@ -212,6 +263,7 @@ impl Manager {
             });
         }
         self.vms[i].state = VmState::Starting;
+        self.vms[i].last_active_secs = None;
         let cfg = self.vms[i].config.clone();
         match self.engine.boot(id, &cfg) {
             Ok(()) => {
@@ -228,11 +280,19 @@ impl Manager {
     }
 
     pub fn pause(&mut self, id: u32) -> Result<(), FmError> {
-        self.transition(id, &[VmState::Running], VmState::Paused, |e, id| e.pause(id))
+        self.transition(id, &[VmState::Running], VmState::Paused, |e, id| e.pause(id))?;
+        let i = self.idx(id)?;
+        if self.vms[i].config.trim_memory_when_paused {
+            let _ = self.engine.trim_memory(id);
+        }
+        Ok(())
     }
 
     pub fn resume(&mut self, id: u32) -> Result<(), FmError> {
-        self.transition(id, &[VmState::Paused], VmState::Running, |e, id| e.resume(id))
+        self.transition(id, &[VmState::Paused], VmState::Running, |e, id| e.resume(id))?;
+        let i = self.idx(id)?;
+        self.vms[i].last_active_secs = None;
+        Ok(())
     }
 
     pub fn stop(&mut self, id: u32) -> Result<(), FmError> {
@@ -263,6 +323,44 @@ impl Manager {
                 Err(FmError::Engine(e))
             }
         }
+    }
+
+    /// The user interacted with this VM at `now_secs`; restarts its idle timer.
+    pub fn touch(&mut self, id: u32, now_secs: u64) -> Result<(), FmError> {
+        let i = self.idx(id)?;
+        self.vms[i].last_active_secs = Some(now_secs);
+        Ok(())
+    }
+
+    /// Call every few seconds. Pauses running VMs that have been idle longer than their
+    /// `auto_pause_idle_secs` (VMs that run in the background are never auto-paused).
+    /// Returns the ids that were paused.
+    pub fn tick(&mut self, now_secs: u64) -> Vec<u32> {
+        let candidates: Vec<(u32, u64)> = self
+            .vms
+            .iter()
+            .filter(|v| {
+                v.state == VmState::Running
+                    && v.config.auto_pause_idle_secs > 0
+                    && !v.config.run_in_background
+            })
+            .map(|v| (v.id, v.config.auto_pause_idle_secs as u64))
+            .collect();
+
+        let mut paused = Vec::new();
+        for (id, limit) in candidates {
+            let Ok(i) = self.idx(id) else { continue };
+            match self.vms[i].last_active_secs {
+                None => self.vms[i].last_active_secs = Some(now_secs), // start the idle timer
+                Some(t) if now_secs.saturating_sub(t) >= limit => {
+                    if self.pause(id).is_ok() {
+                        paused.push(id);
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        paused
     }
 
     /// Record disk usage of a VM; refuses to go above its quota.
@@ -338,7 +436,20 @@ impl Manager {
                 Some(e) => json::push_string(&mut o, e),
                 None => o.push_str("null"),
             }
-            o.push_str(",\"apps\":[");
+            o.push_str(&format!(
+                ",\"effective_fps\":{},\"effective_cores\":{},\"settings\":{{",
+                optimize::effective_fps(&v.config, &self.host),
+                optimize::effective_cores(&v.config, &self.host)
+            ));
+            for (k, (key, val)) in v.config.to_pairs().iter().enumerate() {
+                if k > 0 {
+                    o.push(',');
+                }
+                json::push_string(&mut o, key);
+                o.push(':');
+                json::push_string(&mut o, val);
+            }
+            o.push_str("},\"apps\":[");
             let mut first = true;
             for a in self.apps.iter().filter(|a| a.vm_id == v.id) {
                 if !first {
@@ -366,21 +477,15 @@ impl Manager {
     // ---- Persistence (tab-separated lines; running state is not saved) ----
 
     pub fn save(&self) -> String {
-        let mut s = String::from("freemaster-state\tv1\n");
+        let mut s = String::from("freemaster-state\tv2\n");
         s.push_str(&format!("next_id\t{}\n", self.next_id));
         for v in &self.vms {
-            let c = &v.config;
             s.push_str(&format!(
-                "vm\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "vm\t{}\t{}\t{}\t{}\n",
                 v.id,
-                c.name,
-                c.android.as_str(),
-                c.ram_mb,
-                c.storage_limit_mb,
-                c.max_fps,
-                c.renderer.as_str(),
-                c.run_in_background as u8,
-                v.used_mb
+                v.config.name,
+                v.used_mb,
+                v.config.to_kv()
             ));
         }
         for a in &self.apps {
@@ -403,7 +508,7 @@ impl Manager {
     ) -> Result<Self, FmError> {
         let perr = |m: &str| FmError::Parse(m.to_string());
         let mut lines = text.lines();
-        if lines.next() != Some("freemaster-state\tv1") {
+        if lines.next() != Some("freemaster-state\tv2") {
             return Err(perr("missing or unknown header"));
         }
         let mut m = Manager::new(engine, max_vms, ram_budget_mb);
@@ -412,16 +517,9 @@ impl Manager {
             let f: Vec<&str> = line.split('\t').collect();
             match f.as_slice() {
                 ["next_id", n] => next_id = n.parse().map_err(|_| perr("bad next_id"))?,
-                ["vm", id, name, android, ram, storage, fps, renderer, bg, used] => {
-                    let cfg = VmConfig {
-                        name: name.to_string(),
-                        android: AndroidVersion::parse(android).ok_or_else(|| perr("bad android"))?,
-                        ram_mb: ram.parse().map_err(|_| perr("bad ram"))?,
-                        storage_limit_mb: storage.parse().map_err(|_| perr("bad storage"))?,
-                        max_fps: fps.parse().map_err(|_| perr("bad fps"))?,
-                        renderer: Renderer::parse(renderer).ok_or_else(|| perr("bad renderer"))?,
-                        run_in_background: *bg == "1",
-                    };
+                ["vm", id, name, used, kv] => {
+                    let mut cfg = VmConfig { name: name.to_string(), ..VmConfig::default() };
+                    cfg.apply_kv(kv)?;
                     cfg.validate()?;
                     let used_mb: u32 = used.parse().map_err(|_| perr("bad used"))?;
                     if used_mb > cfg.storage_limit_mb {
@@ -431,7 +529,14 @@ impl Manager {
                     if m.vms.iter().any(|v| v.id == id) || m.vms.len() >= max_vms {
                         return Err(perr("duplicate id or too many VMs"));
                     }
-                    m.vms.push(Vm { id, config: cfg, state: VmState::Stopped, used_mb, last_error: None });
+                    m.vms.push(Vm {
+                        id,
+                        config: cfg,
+                        state: VmState::Stopped,
+                        used_mb,
+                        last_error: None,
+                        last_active_secs: None,
+                    });
                 }
                 ["app", vm_id, package, label, flags] => {
                     let vm_id: u32 = vm_id.parse().map_err(|_| perr("bad app vm id"))?;
@@ -450,6 +555,7 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{AndroidVersion, Renderer, Thermal};
 
     #[derive(Default)]
     struct Mock {
@@ -582,9 +688,114 @@ mod tests {
     }
 
     #[test]
+    fn create_and_update_from_kv() {
+        let mut m = mgr();
+        let id = m.create_vm_kv("Gry", "android=9;ram_mb=1024;renderer=vulkan;gps=real").unwrap();
+        let c = &m.vms()[0].config;
+        assert_eq!((c.android, c.ram_mb, c.renderer), (AndroidVersion::Android9, 1024, Renderer::Vulkan));
+        // bad kv creates nothing
+        assert!(m.create_vm_kv("X", "ram_mb=10").is_err());
+        assert!(m.create_vm_kv("Y", "bogus=1").is_err());
+        assert_eq!(m.vms().len(), 1);
+
+        m.update_vm_kv(id, "android=12;ram_mb=2048;max_fps=90").unwrap();
+        assert_eq!(m.vms()[0].config.android, AndroidVersion::Android12);
+        // all-or-nothing: Android 13 with 1024 MB is invalid, so nothing changes
+        let before = m.vms()[0].config.clone();
+        assert!(m.update_vm_kv(id, "android=13;ram_mb=1024;max_fps=30").is_err());
+        assert_eq!(m.vms()[0].config, before);
+        // quota
+        m.set_usage(id, 5000).unwrap();
+        assert!(matches!(m.update_vm_kv(id, "storage_limit_mb=2048"), Err(FmError::QuotaExceeded { .. })));
+        // not while running
+        m.start(id).unwrap();
+        assert_eq!(m.update_vm_kv(id, "max_fps=30"), Err(FmError::NotStopped(id)));
+    }
+
+    #[test]
+    fn idle_auto_pause() {
+        let mut m = mgr();
+        let a = m
+            .create_vm(VmConfig { name: "A".into(), auto_pause_idle_secs: 60, ..VmConfig::default() })
+            .unwrap();
+        let bg = m
+            .create_vm(VmConfig {
+                name: "B".into(),
+                auto_pause_idle_secs: 60,
+                run_in_background: true,
+                ..VmConfig::default()
+            })
+            .unwrap();
+        let never = m.create_vm(cfg("C", 1024)).unwrap();
+        for id in [a, bg, never] {
+            m.start(id).unwrap();
+        }
+        assert!(m.tick(1000).is_empty()); // starts the idle timers
+        assert!(m.tick(1059).is_empty());
+        m.touch(a, 1050).unwrap();
+        assert!(m.tick(1100).is_empty()); // only 50 s since the touch
+        assert_eq!(m.tick(1110), vec![a]);
+        assert_eq!(m.vms()[0].state, VmState::Paused);
+        assert_eq!(m.vms()[1].state, VmState::Running); // background VM is never auto-paused
+        assert_eq!(m.vms()[2].state, VmState::Running); // idle pause is off
+        assert!(m.tick(5000).is_empty());
+        m.resume(a).unwrap();
+        assert_eq!(m.vms()[0].last_active_secs, None); // timer restarts after resume
+    }
+
+    #[test]
+    fn trim_is_called_only_when_enabled() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        struct Trimmer(Rc<Cell<u32>>);
+        impl GuestEngine for Trimmer {
+            fn boot(&mut self, _: u32, _: &VmConfig) -> Result<(), String> { Ok(()) }
+            fn pause(&mut self, _: u32) -> Result<(), String> { Ok(()) }
+            fn resume(&mut self, _: u32) -> Result<(), String> { Ok(()) }
+            fn shutdown(&mut self, _: u32) -> Result<(), String> { Ok(()) }
+            fn trim_memory(&mut self, _: u32) -> Result<(), String> {
+                self.0.set(self.0.get() + 1);
+                Ok(())
+            }
+        }
+        let n = Rc::new(Cell::new(0));
+        let mut m = Manager::new(Box::new(Trimmer(n.clone())), 4, 8192);
+        let on = m.create_vm(cfg("On", 1024)).unwrap();
+        let off = m
+            .create_vm(VmConfig { name: "Off".into(), trim_memory_when_paused: false, ..VmConfig::default() })
+            .unwrap();
+        m.start(on).unwrap();
+        m.start(off).unwrap();
+        m.pause(on).unwrap();
+        m.pause(off).unwrap();
+        assert_eq!(n.get(), 1);
+    }
+
+    #[test]
+    fn host_state_changes_effective_values_in_json() {
+        let mut m = mgr();
+        m.create_vm_kv("A", "max_fps=60;cpu_cores=4").unwrap();
+        assert!(m.to_json().contains("\"effective_fps\":60,\"effective_cores\":4"));
+        m.set_host(HostInfo { thermal: Thermal::Hot, ..HostInfo::default() });
+        assert!(m.to_json().contains("\"effective_fps\":30,\"effective_cores\":2"));
+    }
+
+    #[test]
     fn save_load_roundtrip() {
         let mut m = mgr();
-        let a = m.create_vm(VmConfig { name: "Gry ąę".into(), renderer: Renderer::Vulkan, run_in_background: true, ..VmConfig::default() }).unwrap();
+        let a = m
+            .create_vm(VmConfig {
+                name: "Gry ąę".into(),
+                renderer: Renderer::Vulkan,
+                run_in_background: true,
+                android: AndroidVersion::Android9,
+                ram_mb: 1024,
+                gps: crate::config::GpsMode::Fake,
+                fake_lat_e6: 52_000_000,
+                auto_pause_idle_secs: 90,
+                ..VmConfig::default()
+            })
+            .unwrap();
         m.create_vm(cfg("Praca", 1024)).unwrap();
         m.set_usage(a, 300).unwrap();
         m.clone_app(a, "com.x.game", "Gra X", IsolationProfile { block_network: true, ..Default::default() }).unwrap();
@@ -594,6 +805,7 @@ mod tests {
         assert_eq!(m2.vms().len(), 2);
         assert!(m2.vms().iter().all(|v| v.state == VmState::Stopped));
         assert_eq!(m2.vms()[0].config, m.vms()[0].config);
+        assert_eq!(m2.vms()[1].config, m.vms()[1].config);
         assert_eq!(m2.vms()[0].used_mb, 300);
         assert_eq!(m2.apps(), m.apps());
         assert_eq!(m2.save(), text);
@@ -605,10 +817,16 @@ mod tests {
     #[test]
     fn load_rejects_garbage() {
         let l = |t: &str| Manager::load(t, Box::new(Mock::default()), 4, 4096);
+        let h = "freemaster-state\tv2\n";
         assert!(l("nope").is_err());
-        assert!(l("freemaster-state\tv1\nvm\t1\tA\t99\t1024\t8192\t60\tauto\t0\t0\n").is_err());
-        assert!(l("freemaster-state\tv1\nwat\n").is_err());
-        assert!(l("freemaster-state\tv1\napp\t5\tcom.a.b\tX\t0\n").is_err());
+        assert!(l("freemaster-state\tv1\n").is_err()); // old format is not silently accepted
+        assert!(l(&format!("{h}vm\t1\tA\t0\tandroid=99")).is_err());
+        assert!(l(&format!("{h}vm\t1\tA\t0\tram_mb=10")).is_err());
+        assert!(l(&format!("{h}vm\t1\tA\t0\tbogus=1")).is_err());
+        assert!(l(&format!("{h}vm\t1\tA\t99999\tstorage_limit_mb=2048")).is_err());
+        assert!(l(&format!("{h}wat\n")).is_err());
+        assert!(l(&format!("{h}app\t5\tcom.a.b\tX\t0\n")).is_err());
+        assert!(l(&format!("{h}vm\t1\tA\t0\t")).is_ok()); // empty kv = defaults
     }
 
     #[test]
@@ -620,6 +838,7 @@ mod tests {
         assert!(j.starts_with("{\"ram_budget_mb\":4096,\"ram_used_mb\":0,\"vms\":[{\"id\":1,\"name\":\"Q\\\"uote\""));
         assert!(j.contains("\"state\":\"stopped\""));
         assert!(j.contains("\"last_error\":null"));
+        assert!(j.contains("\"settings\":{\"android\":\"11\",\"ram_mb\":\"1024\""));
         assert!(j.contains("\"package\":\"com.a.b\""));
         assert!(j.ends_with("}]}]}"));
     }
