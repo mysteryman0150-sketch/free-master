@@ -1,8 +1,8 @@
 # Free Master
 
-Własny projekt w stylu "Android w Androidzie": zarządzanie wirtualnymi systemami i sklonowanymi aplikacjami, **bez reklam i bez analityki** (manifest nie ma nawet uprawnienia INTERNET). Rdzeń napisany w **Rust**, interfejs w **Kotlin + Jetpack Compose**.
+Własny projekt w stylu "Android w Androidzie": zarządzanie wirtualnymi systemami i sklonowanymi aplikacjami, **bez reklam i bez analityki** (z silnika usunięto wysyłanie logów i danych urządzenia). Rdzeń napisany w **Rust**, interfejs w **Kotlin + Jetpack Compose**.
 
-To jest oryginalny kod, nie kopia Virtual Master.
+Interfejs i rdzeń to oryginalny kod. Silnik wirtualizacji to otwartoźródłowy BlackBox (Apache 2.0, patrz `NOTICE`). Nie użyto żadnego kodu Virtual Master.
 
 ## Status (uczciwie)
 
@@ -10,7 +10,7 @@ To jest oryginalny kod, nie kopia Virtual Master.
 |---|---|
 | Rdzeń w Rust (`core/`): cykl życia VM, ustawienia, limity zasobów, reguły optymalizacji, profile izolacji aplikacji, zapis/odczyt stanu, C ABI | **Działa, 29 testów przechodzi** (`cargo test`) |
 | Aplikacja Android (`android/`): lista VM, tworzenie, edycja ustawień, start/pauza/stop/usuwanie, PL + EN | **Buduje się w GitHub Actions**; nie testowana na prawdziwym telefonie |
-| **Silnik uruchamiający gościnny Android** (trait `GuestEngine`) | **NIE ZAIMPLEMENTOWANY.** Przycisk "Uruchom" zwraca błąd "guest engine not implemented yet" |
+| **Silnik VM** (BlackBox, `android/blackbox/`) | **Eksperymentalny.** "Uruchom w VM" instaluje grę w wirtualnej przestrzeni i uruchamia ją tam. Może nie działać na Androidzie 16; wybrana wersja Androida, RAM i FPS nie wpływają jeszcze na silnik |
 
 Czyli: to jest fundament i panel sterowania. Sama wirtualizacja (uruchomienie drugiego Androida, izolacja binder/SELinux, grafika gościa) to najtrudniejsza część i jeszcze jej nie ma. Wszystkie ustawienia i reguły poniżej są polityką, którą silnik dopiero zacznie stosować.
 
@@ -73,3 +73,7 @@ Format zapisu stanu to v2. Stan zapisany starszą wersją (v1) jest odrzucany i 
 1. Wybrać podejście do silnika: (a) klonowanie na poziomie aplikacji (hooki, jak VirtualApp), (b) Android Virtualization Framework (tylko nowsze telefony), (c) pełny własny kontener. To decyzja, która wyznacza resztę projektu.
 2. Zaimplementować `GuestEngine` dla wybranego podejścia i testować na prawdziwych telefonach.
 3. Dopiero potem rendering, wirtualne kamery, pola do fałszywego GPS w interfejsie itd.
+
+## Uwaga o telemetrii
+
+Oryginalny BlackBox domyślnie wysyłał logi i dane urządzenia na zewnętrzny serwer. W Free Master ta funkcja jest usunięta (zmiany opisane w `NOTICE`).

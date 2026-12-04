@@ -1,0 +1,13 @@
+Free Master
+Copyright (c) mysteryman0150-sketch
+
+This product bundles the BlackBox virtualization engine (android/blackbox/),
+licensed under the Apache License 2.0 (see android/blackbox/LICENSE).
+Source: https://github.com/ALEX5402/NewBlackbox (commit 89b5983).
+
+Modifications made for Free Master:
+  - Removed the log/device-info upload feature (LogSender) and the automatic
+    logcat collection. The engine no longer sends anything over the network.
+  - ClientConfiguration.getLogSenderChatId() now returns null.
+
+No code from Virtual Master or any other proprietary app is used.

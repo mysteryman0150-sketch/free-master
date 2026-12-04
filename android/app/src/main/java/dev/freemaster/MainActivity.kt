@@ -32,6 +32,7 @@ import dev.freemaster.core.HostSnapshot
 import dev.freemaster.core.NativeCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -148,6 +149,8 @@ class MainActivity : ComponentActivity() {
         var dialog by remember { mutableStateOf<DialogSpec?>(null) }
         var dest by remember { mutableStateOf<Dest>(Dest.Home) }
         var installed by remember { mutableStateOf<List<InstalledApp>?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
 
         fun refresh() {
             state = core.state()
@@ -235,13 +238,26 @@ class MainActivity : ComponentActivity() {
                         app = app,
                         host = hostState,
                         message = message,
+                        busy = busy,
                         onBack = { message = null; dest = Dest.Home },
-                        onLaunch = {
+                        onLaunchVm = {
+                            busy = true
+                            message = null
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) { VmEngine.launch(d.pkg, d.vmId) }
+                                busy = false
+                                message = result.exceptionOrNull()?.let {
+                                    getString(R.string.vm_launch_failed, it.message ?: it.javaClass.simpleName)
+                                }
+                            }
+                        },
+                        onLaunchNormal = {
                             message = if (launchApp(d.pkg)) null else getString(R.string.launch_failed)
                         },
                         onFlags = { flags -> act { core.setAppIsolation(d.vmId, d.pkg, flags) } },
                         onRemove = {
                             act { core.removeApp(d.vmId, d.pkg) }
+                            VmEngine.remove(d.pkg, d.vmId)
                             dest = Dest.Home
                         },
                     )

@@ -66,7 +66,7 @@
     <string name="empty_text">Zaimportuj gry i aplikacje zainstalowane na tym telefonie. Roblox będzie na górze, jeśli go masz.</string>
     <string name="default_vm_name">Gry</string>
     <string name="no_apps_in_vm">Brak aplikacji.</string>
-    <string name="engine_notice">Silnik izolacji nie jest jeszcze gotowy. Aplikacje uruchamiają się normalnie, bez izolacji.</string>
+    <string name="engine_notice">Eksperymentalny silnik VM: aplikacja działa w osobnej wirtualnej przestrzeni na systemie telefonu. Może nie działać na Androidzie 16. Wybrana wersja Androida i większość ustawień VM nie ma jeszcze wpływu.</string>
     <string name="launch">Uruchom</string>
     <string name="launch_failed">Nie udało się uruchomić aplikacji.</string>
     <string name="remove_from_library">Usuń z biblioteki</string>
@@ -84,4 +84,8 @@
     <string name="warn_hot">Telefon jest gorący, gra może się dławić.</string>
     <string name="warn_battery">Niski poziom baterii, telefon się nie ładuje.</string>
     <string name="ram_budget_title">Pamięć dla wirtualnych systemów</string>
+    <string name="launch_in_vm">Uruchom w VM</string>
+    <string name="launching_in_vm">Uruchamianie w VM…</string>
+    <string name="launch_normal">Uruchom normalnie (poza VM)</string>
+    <string name="vm_launch_failed">Nie udało się uruchomić w VM: %1$s</string>
 </resources>

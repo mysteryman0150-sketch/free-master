@@ -17,13 +17,13 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
       # The runner image already ships an Android SDK; just make sure the pieces we need exist.
       - name: Prepare Android SDK and NDK
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264" "ndk;29.0.13846066"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:

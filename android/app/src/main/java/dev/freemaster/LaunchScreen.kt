@@ -26,8 +26,10 @@ internal fun LaunchScreen(
     app: JSONObject,
     host: HostSnapshot,
     message: String?,
+    busy: Boolean,
     onBack: () -> Unit,
-    onLaunch: () -> Unit,
+    onLaunchVm: () -> Unit,
+    onLaunchNormal: () -> Unit,
     onFlags: (Int) -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -97,8 +99,17 @@ internal fun LaunchScreen(
             SettingSwitch(stringResource(R.string.iso_device_id), flags and FLAG_DEVICE_ID != 0) { toggle(FLAG_DEVICE_ID, it) }
             SettingSwitch(stringResource(R.string.iso_network), flags and FLAG_NETWORK != 0) { toggle(FLAG_NETWORK, it) }
 
-            Button(onClick = onLaunch, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                Text(stringResource(R.string.launch), style = MaterialTheme.typography.titleMedium)
+            Button(onClick = onLaunchVm, enabled = !busy, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                if (busy) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.launching_in_vm))
+                } else {
+                    Text(stringResource(R.string.launch_in_vm), style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            OutlinedButton(onClick = onLaunchNormal, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.launch_normal))
             }
             TextButton(onClick = onRemove, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.remove_from_library))
