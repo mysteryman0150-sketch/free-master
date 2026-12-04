@@ -9,30 +9,50 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.freemaster.core.FmException
 import dev.freemaster.core.HostSnapshot
 import dev.freemaster.core.NativeCore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import kotlin.math.roundToInt
 
-/** What the settings dialog edits. [vmId] == null means "create a new VM". */
-private class DialogSpec(val vmId: Int?, val name: String, val settings: Map<String, String>)
+private sealed interface Dest {
+    data object Home : Dest
+    data class Library(val vmId: Int) : Dest
+    data class Launch(val vmId: Int, val pkg: String) : Dest
+}
+
+private fun vmById(state: JSONObject, id: Int): JSONObject? {
+    val a = state.getJSONArray("vms")
+    for (i in 0 until a.length()) if (a.getJSONObject(i).getInt("id") == id) return a.getJSONObject(i)
+    return null
+}
+
+private fun appOf(vm: JSONObject, pkg: String): JSONObject? {
+    val a = vm.getJSONArray("apps")
+    for (i in 0 until a.length()) if (a.getJSONObject(i).getString("package") == pkg) return a.getJSONObject(i)
+    return null
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var core: NativeCore
@@ -70,6 +90,13 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** Starts the real app normally (no isolation yet). Returns false if it cannot be started. */
+    private fun launchApp(pkg: String): Boolean {
+        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { startActivity(intent) }.isSuccess
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -82,7 +109,17 @@ class MainActivity : ComponentActivity() {
             ?: NativeCore.create(maxVms = 8, ramBudgetMb = budgetMb)
         runCatching { core.setHost(h) }
 
-        setContent { MaterialTheme { Screen() } }
+        setContent {
+            val dark = isSystemInDarkTheme()
+            val ctx = LocalContext.current
+            val scheme = when {
+                Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(ctx)
+                Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(ctx)
+                dark -> darkColorScheme()
+                else -> lightColorScheme()
+            }
+            MaterialTheme(colorScheme = scheme) { Screen() }
+        }
     }
 
     override fun onStop() {
@@ -95,12 +132,22 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    /** The first VM, or a new "Games" VM tuned for performance if there is none yet. */
+    private fun ensureVm(state: JSONObject): Int {
+        val vms = state.getJSONArray("vms")
+        if (vms.length() > 0) return vms.getJSONObject(0).getInt("id")
+        val settings = core.recommend(host(), NativeCore.PRESET_PERFORMANCE, 11)
+        return core.createVm(getString(R.string.default_vm_name), settings)
+    }
+
     @Composable
     private fun Screen() {
         var state by remember { mutableStateOf(core.state()) }
+        var hostState by remember { mutableStateOf(host()) }
         var message by remember { mutableStateOf<String?>(null) }
         var dialog by remember { mutableStateOf<DialogSpec?>(null) }
+        var dest by remember { mutableStateOf<Dest>(Dest.Home) }
+        var installed by remember { mutableStateOf<List<InstalledApp>?>(null) }
 
         fun refresh() {
             state = core.state()
@@ -117,39 +164,87 @@ class MainActivity : ComponentActivity() {
             while (true) {
                 delay(5000)
                 runCatching {
-                    core.setHost(host())
+                    hostState = host()
+                    core.setHost(hostState)
                     core.tick(System.currentTimeMillis() / 1000)
                 }
                 refresh()
             }
         }
 
-        Scaffold(
-            topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) },
-            floatingActionButton = {
-                ExtendedFloatingActionButton(onClick = {
+        // Load the phone's apps once, the first time the library is opened.
+        LaunchedEffect(dest is Dest.Library) {
+            if (dest is Dest.Library && installed == null) {
+                installed = withContext(Dispatchers.Default) {
+                    runCatching { loadLaunchableApps(packageManager, packageName) }.getOrDefault(emptyList())
+                }
+            }
+        }
+
+        BackHandler(enabled = dest != Dest.Home) {
+            message = null
+            dest = Dest.Home
+        }
+
+        when (val d = dest) {
+            is Dest.Home -> HomeScreen(
+                state = state,
+                host = hostState,
+                message = message,
+                onAddVm = {
                     val n = state.getJSONArray("vms").length() + 1
                     val initial = runCatching {
                         core.recommend(host(), NativeCore.PRESET_BALANCED, 11)
                     }.getOrDefault(emptyMap())
                     dialog = DialogSpec(null, "VM $n", initial)
-                }) { Text(stringResource(R.string.add_vm)) }
-            },
-        ) { pad ->
-            Column(Modifier.padding(pad).padding(16.dp)) {
-                Text(stringResource(R.string.ram_used, state.optInt("ram_used_mb"), state.optInt("ram_budget_mb")))
-                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Spacer(Modifier.height(8.dp))
-                val vms = state.getJSONArray("vms")
-                if (vms.length() == 0) Text(stringResource(R.string.no_vms))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items((0 until vms.length()).map { vms.getJSONObject(it) }, key = { it.getInt("id") }) { vm ->
-                        VmCard(vm, ::act) { v ->
-                            val o = v.getJSONObject("settings")
-                            val s = o.keys().asSequence().associateWith { k -> o.getString(k) }
-                            dialog = DialogSpec(v.getInt("id"), v.getString("name"), s)
-                        }
-                    }
+                },
+                onFirstGame = { act { dest = Dest.Library(ensureVm(state)) } },
+                onSettings = { v ->
+                    val o = v.getJSONObject("settings")
+                    val s = o.keys().asSequence().associateWith { k -> o.getString(k) }
+                    dialog = DialogSpec(v.getInt("id"), v.getString("name"), s)
+                },
+                onDelete = { id -> act { core.delete(id) } },
+                onAddApp = { id -> message = null; dest = Dest.Library(id) },
+                onOpenApp = { id, pkg -> message = null; dest = Dest.Launch(id, pkg) },
+            )
+
+            is Dest.Library -> {
+                val vm = vmById(state, d.vmId)
+                val added = vm?.let { v ->
+                    val a = v.getJSONArray("apps")
+                    (0 until a.length()).map { a.getJSONObject(it).getString("package") }.toSet()
+                } ?: emptySet()
+                LibraryScreen(
+                    apps = installed,
+                    alreadyAdded = added,
+                    message = message,
+                    onAdd = { app -> act { core.cloneApp(d.vmId, app.pkg, app.label.trim().take(40)) } },
+                    onBack = { message = null; dest = Dest.Home },
+                )
+            }
+
+            is Dest.Launch -> {
+                val vm = vmById(state, d.vmId)
+                val app = vm?.let { appOf(it, d.pkg) }
+                if (vm == null || app == null) {
+                    LaunchedEffect(Unit) { dest = Dest.Home }
+                } else {
+                    LaunchScreen(
+                        vm = vm,
+                        app = app,
+                        host = hostState,
+                        message = message,
+                        onBack = { message = null; dest = Dest.Home },
+                        onLaunch = {
+                            message = if (launchApp(d.pkg)) null else getString(R.string.launch_failed)
+                        },
+                        onFlags = { flags -> act { core.setAppIsolation(d.vmId, d.pkg, flags) } },
+                        onRemove = {
+                            act { core.removeApp(d.vmId, d.pkg) }
+                            dest = Dest.Home
+                        },
+                    )
                 }
             }
         }
@@ -169,184 +264,119 @@ class MainActivity : ComponentActivity() {
                         e.message ?: "error"
                     }
                 },
+                onPreset = { preset, android -> runCatching { core.recommend(host(), preset, android) }.getOrNull() },
             )
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun VmCard(vm: JSONObject, act: (() -> Unit) -> Unit, onSettings: (JSONObject) -> Unit) {
+    private fun HomeScreen(
+        state: JSONObject,
+        host: HostSnapshot,
+        message: String?,
+        onAddVm: () -> Unit,
+        onFirstGame: () -> Unit,
+        onSettings: (JSONObject) -> Unit,
+        onDelete: (Int) -> Unit,
+        onAddApp: (Int) -> Unit,
+        onOpenApp: (Int, String) -> Unit,
+    ) {
+        Scaffold(
+            topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) },
+            floatingActionButton = {
+                ExtendedFloatingActionButton(onClick = onAddVm) { Text(stringResource(R.string.add_vm)) }
+            },
+        ) { pad ->
+            val vms = state.getJSONArray("vms")
+            LazyColumn(
+                Modifier.padding(pad),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item { StatusCard(state.optInt("ram_used_mb"), state.optInt("ram_budget_mb"), host) }
+                item { InfoCard(stringResource(R.string.engine_notice)) }
+                message?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+                if (vms.length() == 0) item { EmptyCard(onFirstGame) }
+                items((0 until vms.length()).map { vms.getJSONObject(it) }, key = { it.getInt("id") }) { vm ->
+                    VmCard(vm, onSettings, onDelete, onAddApp, onOpenApp)
+                }
+                item { Spacer(Modifier.height(72.dp)) } // room for the button
+            }
+        }
+    }
+
+    @Composable
+    private fun EmptyCard(onFirstGame: () -> Unit) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.empty_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.empty_text), style = MaterialTheme.typography.bodyMedium)
+                Button(onClick = onFirstGame) { Text(stringResource(R.string.add_first_game)) }
+            }
+        }
+    }
+
+    @Composable
+    private fun VmCard(
+        vm: JSONObject,
+        onSettings: (JSONObject) -> Unit,
+        onDelete: (Int) -> Unit,
+        onAddApp: (Int) -> Unit,
+        onOpenApp: (Int, String) -> Unit,
+    ) {
         val id = vm.getInt("id")
-        val st = vm.getString("state")
         val s = vm.getJSONObject("settings")
         val fps = vm.getInt("effective_fps")
         val maxFps = vm.getInt("max_fps")
         val fpsText = if (fps != maxFps) "$maxFps→$fps" else "$fps"
-        val cores = vm.getInt("effective_cores")
+        val apps = vm.getJSONArray("apps")
+
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp)) {
-                Text(vm.getString("name"), style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Android ${s.getString("android")} · ${s.getString("ram_mb")} MB · $cores CPU · " +
-                        "$fpsText FPS · ${s.getString("renderer")} · $st",
-                )
-                if (!vm.isNull("last_error")) Text(vm.getString("last_error"), color = MaterialTheme.colorScheme.error)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (st == "stopped" || st == "error")
-                        TextButton({ act { core.start(id) } }) { Text(stringResource(R.string.start)) }
-                    if (st == "running") TextButton({ act { core.pause(id) } }) { Text(stringResource(R.string.pause)) }
-                    if (st == "paused") TextButton({ act { core.resume(id) } }) { Text(stringResource(R.string.resume)) }
-                    if (st == "running" || st == "paused")
-                        TextButton({ act { core.stop(id) } }) { Text(stringResource(R.string.stop)) }
-                    if (st == "stopped" || st == "error") {
-                        TextButton({ onSettings(vm) }) { Text(stringResource(R.string.settings)) }
-                        TextButton({ act { core.delete(id) } }) { Text(stringResource(R.string.delete)) }
-                    }
-                }
-            }
-        }
-    }
-
-    @OptIn(ExperimentalMaterial3Api::class)
-    @Composable
-    private fun SettingsDialog(
-        spec: DialogSpec,
-        onDismiss: () -> Unit,
-        onSave: (String, Map<String, String>) -> String?,
-    ) {
-        var name by remember { mutableStateOf(spec.name) }
-        val s = remember { mutableStateMapOf<String, String>().also { it.putAll(spec.settings) } }
-        var error by remember { mutableStateOf<String?>(null) }
-
-        fun applyPreset(preset: Int) {
-            val android = s["android"]?.toIntOrNull() ?: 11
-            runCatching { core.recommend(host(), preset, android) }.onSuccess { s.putAll(it) }
-        }
-
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text(stringResource(R.string.settings)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (spec.vmId == null) {
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            label = { Text(stringResource(R.string.name)) },
-                            singleLine = true,
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(vm.getString("name"), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Android ${s.getString("android")} · ${s.getString("ram_mb")} MB · " +
+                                "${vm.getInt("effective_cores")} CPU · $fpsText FPS · ${s.getString("renderer")}",
+                            style = MaterialTheme.typography.bodySmall,
                         )
-                    } else {
-                        Text(spec.name, style = MaterialTheme.typography.titleMedium)
                     }
-
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        OutlinedButton({ applyPreset(NativeCore.PRESET_BALANCED) }) { Text(stringResource(R.string.preset_balanced)) }
-                        OutlinedButton({ applyPreset(NativeCore.PRESET_PERFORMANCE) }) { Text(stringResource(R.string.preset_performance)) }
-                        OutlinedButton({ applyPreset(NativeCore.PRESET_BATTERY_SAVER) }) { Text(stringResource(R.string.preset_battery)) }
-                    }
-
-                    ChoiceRow(
-                        stringResource(R.string.s_android), "android",
-                        listOf("5", "7", "8", "9", "10", "11", "12", "13").map { it to "Android $it" }, s,
-                    )
-                    ChoiceRow(
-                        stringResource(R.string.s_renderer), "renderer",
-                        listOf("auto" to "Auto", "vulkan" to "Vulkan", "gles" to "OpenGL ES", "software" to "Software"), s,
-                    )
-                    SliderRow(stringResource(R.string.s_ram), "ram_mb", 512..8192, 256, "MB", s)
-                    SliderRow(stringResource(R.string.s_cores), "cpu_cores", 1..8, 1, "", s)
-                    ChoiceRow(
-                        stringResource(R.string.s_cpu_priority), "cpu_priority",
-                        listOf(
-                            "low" to stringResource(R.string.opt_low),
-                            "normal" to stringResource(R.string.opt_normal),
-                            "high" to stringResource(R.string.opt_high),
-                        ), s,
-                    )
-                    SliderRow(stringResource(R.string.s_fps), "max_fps", 15..144, 5, "FPS", s)
-                    SliderRow(stringResource(R.string.s_width), "width", 320..2160, 20, "px", s)
-                    SliderRow(stringResource(R.string.s_height), "height", 480..3840, 20, "px", s)
-                    SliderRow(stringResource(R.string.s_dpi), "dpi", 120..640, 20, "", s)
-                    SliderRow(stringResource(R.string.s_storage), "storage_limit_mb", 1024..65536, 1024, "MB", s)
-                    ChoiceRow(
-                        stringResource(R.string.s_network), "network",
-                        listOf("nat" to stringResource(R.string.net_shared), "offline" to stringResource(R.string.net_offline)), s,
-                    )
-                    ChoiceRow(
-                        stringResource(R.string.s_gps), "gps",
-                        listOf("off" to stringResource(R.string.opt_off), "real" to stringResource(R.string.opt_real)), s,
-                    )
-                    SliderRow(stringResource(R.string.s_idle_pause), "auto_pause_idle_secs", 0..3600, 30, "s", s)
-                    SliderRow(stringResource(R.string.s_battery_saver), "battery_saver_below_pct", 0..50, 5, "%", s)
-                    SwitchRow(stringResource(R.string.s_thermal), "thermal_throttle", s)
-                    SwitchRow(stringResource(R.string.s_trim), "trim_memory", s)
-                    SwitchRow(stringResource(R.string.s_background), "background", s)
-                    SwitchRow(stringResource(R.string.s_audio), "audio", s)
-                    SwitchRow(stringResource(R.string.s_clipboard), "clipboard", s)
-                    SwitchRow(stringResource(R.string.s_shared_folder), "shared_folder", s)
-                    SwitchRow(stringResource(R.string.s_auto_start), "auto_start", s)
-
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    TextButton({ onSettings(vm) }) { Text(stringResource(R.string.settings)) }
+                    TextButton({ onDelete(id) }) { Text(stringResource(R.string.delete)) }
                 }
-            },
-            confirmButton = {
-                TextButton({ error = onSave(name, s.toMap()) }) { Text(stringResource(R.string.save)) }
-            },
-            dismissButton = {
-                TextButton(onDismiss) { Text(stringResource(R.string.cancel)) }
-            },
-        )
-    }
-
-    @OptIn(ExperimentalMaterial3Api::class)
-    @Composable
-    private fun ChoiceRow(
-        label: String,
-        key: String,
-        options: List<Pair<String, String>>,
-        s: SnapshotStateMap<String, String>,
-    ) {
-        Column {
-            Text(label, style = MaterialTheme.typography.labelLarge)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                options.forEach { (value, text) ->
-                    FilterChip(selected = s[key] == value, onClick = { s[key] = value }, label = { Text(text) })
+                if (apps.length() == 0) Text(stringResource(R.string.no_apps_in_vm), style = MaterialTheme.typography.bodySmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items((0 until apps.length()).map { apps.getJSONObject(it) }, key = { it.getString("package") }) { a ->
+                        val pkg = a.getString("package")
+                        Column(
+                            Modifier.width(72.dp).clickable { onOpenApp(id, pkg) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            AppIcon(pkg, 56.dp)
+                            Text(
+                                a.getString("label"),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    item {
+                        Column(
+                            Modifier.width(72.dp).clickable { onAddApp(id) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                Modifier.size(56.dp).background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("+", style = MaterialTheme.typography.headlineSmall) }
+                            Text(stringResource(R.string.add_app), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
-        }
-    }
-
-    @Composable
-    private fun SliderRow(
-        label: String,
-        key: String,
-        range: IntRange,
-        step: Int,
-        unit: String,
-        s: SnapshotStateMap<String, String>,
-    ) {
-        val current = (s[key]?.toIntOrNull() ?: range.first).coerceIn(range.first, range.last)
-        Column {
-            Text("$label: $current $unit".trim(), style = MaterialTheme.typography.labelLarge)
-            Slider(
-                value = current.toFloat(),
-                onValueChange = { v ->
-                    val snapped = ((v - range.first) / step).roundToInt() * step + range.first
-                    s[key] = snapped.coerceIn(range.first, range.last).toString()
-                },
-                valueRange = range.first.toFloat()..range.last.toFloat(),
-            )
-        }
-    }
-
-    @Composable
-    private fun SwitchRow(label: String, key: String, s: SnapshotStateMap<String, String>) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(label, Modifier.weight(1f))
-            Switch(checked = s[key] == "1", onCheckedChange = { s[key] = if (it) "1" else "0" })
         }
     }
 }

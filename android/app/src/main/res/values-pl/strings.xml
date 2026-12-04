@@ -51,4 +51,37 @@
     <string name="opt_real">Prawdziwy</string>
     <string name="net_shared">Współdzielona</string>
     <string name="net_offline">Bez sieci</string>
+
+    <string name="back">Wstecz</string>
+    <string name="library_title">Dodaj aplikacje</string>
+    <string name="library_search">Szukaj</string>
+    <string name="filter_games">Gry</string>
+    <string name="filter_all">Wszystkie</string>
+    <string name="recommended">Polecane</string>
+    <string name="added">Dodano</string>
+    <string name="add">Dodaj</string>
+    <string name="add_app">Dodaj</string>
+    <string name="add_first_game">Dodaj pierwszą grę</string>
+    <string name="empty_title">Biblioteka gier jest pusta</string>
+    <string name="empty_text">Zaimportuj gry i aplikacje zainstalowane na tym telefonie. Roblox będzie na górze, jeśli go masz.</string>
+    <string name="default_vm_name">Gry</string>
+    <string name="no_apps_in_vm">Brak aplikacji.</string>
+    <string name="engine_notice">Silnik izolacji nie jest jeszcze gotowy. Aplikacje uruchamiają się normalnie, bez izolacji.</string>
+    <string name="launch">Uruchom</string>
+    <string name="launch_failed">Nie udało się uruchomić aplikacji.</string>
+    <string name="remove_from_library">Usuń z biblioteki</string>
+    <string name="session_title">Sesja</string>
+    <string name="privacy_title">Prywatność tej aplikacji</string>
+    <string name="policy_note">Zapisane teraz, zastosuje je silnik izolacji, gdy powstanie.</string>
+    <string name="iso_contacts">Ukryj kontakty</string>
+    <string name="iso_sms">Ukryj SMS-y</string>
+    <string name="iso_device_id">Ukryj identyfikator urządzenia</string>
+    <string name="iso_network">Zablokuj sieć</string>
+    <string name="host_battery">Bateria %1$d%%</string>
+    <string name="host_temp_normal">Temperatura: normalna</string>
+    <string name="host_temp_warm">Temperatura: podwyższona</string>
+    <string name="host_temp_hot">Temperatura: wysoka</string>
+    <string name="warn_hot">Telefon jest gorący, gra może się dławić.</string>
+    <string name="warn_battery">Niski poziom baterii, telefon się nie ładuje.</string>
+    <string name="ram_budget_title">Pamięć dla wirtualnych systemów</string>
 </resources>

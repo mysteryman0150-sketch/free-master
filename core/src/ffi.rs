@@ -274,6 +274,23 @@ pub unsafe extern "C" fn fm_clone_app(
     })
 }
 
+/// Replaces the privacy flags (1 contacts, 2 SMS, 4 device id, 8 network) of an imported app.
+///
+/// # Safety
+/// `h` valid or null; `package` valid NUL-terminated string or null.
+#[no_mangle]
+pub unsafe extern "C" fn fm_set_app_isolation(
+    h: *mut Handle,
+    vm_id: u32,
+    package: *const c_char,
+    isolation_flags: u32,
+) -> i32 {
+    with(h, |h| {
+        let package = read_str(package).ok_or_else(|| bad_arg(h, "package"))?;
+        h.mgr.set_app_isolation(vm_id, &package, IsolationProfile::from_flags(isolation_flags))
+    })
+}
+
 /// # Safety
 /// `h` valid or null; `package` valid NUL-terminated string or null.
 #[no_mangle]
@@ -394,6 +411,12 @@ mod tests {
             let label = c("WhatsApp");
             assert_eq!(fm_clone_app(h, 1, pkg.as_ptr(), label.as_ptr(), 7), 0);
             assert_eq!(fm_clone_app(h, 1, pkg.as_ptr(), label.as_ptr(), 7), -6);
+
+            // change the privacy flags of an imported app
+            assert_eq!(fm_set_app_isolation(h, 1, pkg.as_ptr(), 8), 0);
+            assert_eq!(fm_set_app_isolation(h, 1, c("com.no.app").as_ptr(), 8), -3);
+            assert_eq!(fm_set_app_isolation(h, 7, pkg.as_ptr(), 8), -4);
+            assert!(take(fm_state_json(h)).contains("\"block_network\":true"));
 
             let json = take(fm_state_json(h));
             assert!(json.contains("\"state\":\"error\""));

@@ -26,6 +26,7 @@ interface FmLib : Library {
     ): Pointer?
     fun fm_clone_app(h: Pointer?, vmId: Int, pkg: String, label: String, flags: Int): Int
     fun fm_remove_app(h: Pointer?, vmId: Int, pkg: String): Int
+    fun fm_set_app_isolation(h: Pointer?, vmId: Int, pkg: String, flags: Int): Int
     fun fm_state_json(h: Pointer?): Pointer?
     fun fm_save(h: Pointer?): Pointer?
     fun fm_load(text: String, maxVms: Int, ramBudgetMb: Int): Pointer?
@@ -120,6 +121,10 @@ class NativeCore private constructor(private val lib: FmLib, private var handle:
     fun cloneApp(vmId: Int, pkg: String, label: String, flags: Int = 7) =
         check(lib.fm_clone_app(handle, vmId, pkg, label, flags))
     fun removeApp(vmId: Int, pkg: String) = check(lib.fm_remove_app(handle, vmId, pkg))
+
+    /** Privacy flags: 1 hide contacts, 2 hide SMS, 4 hide device id, 8 block network. */
+    fun setAppIsolation(vmId: Int, pkg: String, flags: Int) =
+        check(lib.fm_set_app_isolation(handle, vmId, pkg, flags))
 
     fun state(): JSONObject = JSONObject(takeString(lib.fm_state_json(handle)) ?: "{}")
     fun save(): String? = takeString(lib.fm_save(handle))

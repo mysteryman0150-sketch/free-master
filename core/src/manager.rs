@@ -406,6 +406,23 @@ impl Manager {
         Ok(())
     }
 
+    /// Replaces the privacy policy of an already imported app.
+    pub fn set_app_isolation(
+        &mut self,
+        vm_id: u32,
+        package: &str,
+        isolation: IsolationProfile,
+    ) -> Result<(), FmError> {
+        self.idx(vm_id)?;
+        let app = self
+            .apps
+            .iter_mut()
+            .find(|a| a.vm_id == vm_id && a.package == package)
+            .ok_or_else(|| FmError::InvalidConfig(format!("'{package}' is not cloned in VM {vm_id}")))?;
+        app.isolation = isolation;
+        Ok(())
+    }
+
     // ---- JSON for the UI -------------------------------------------------
 
     pub fn to_json(&self) -> String {
@@ -678,6 +695,19 @@ mod tests {
         m.clone_app(id, "com.a.b", "AB", IsolationProfile::default()).unwrap();
         m.delete_vm(id).unwrap();
         assert!(m.apps().is_empty());
+    }
+
+    #[test]
+    fn app_isolation_can_be_changed() {
+        let mut m = mgr();
+        let id = m.create_vm(cfg("A", 1024)).unwrap();
+        m.clone_app(id, "com.roblox.client", "Roblox", IsolationProfile::default()).unwrap();
+        let all = IsolationProfile::from_flags(15);
+        m.set_app_isolation(id, "com.roblox.client", all).unwrap();
+        assert_eq!(m.apps()[0].isolation, all);
+        assert!(m.set_app_isolation(id, "com.nope.app", all).is_err());
+        assert!(m.set_app_isolation(9, "com.roblox.client", all).is_err());
+        assert!(m.to_json().contains("\"block_network\":true"));
     }
 
     #[test]

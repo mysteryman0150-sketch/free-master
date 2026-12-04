@@ -51,4 +51,37 @@
     <string name="opt_real">Real</string>
     <string name="net_shared">Shared</string>
     <string name="net_offline">Offline</string>
+
+    <string name="back">Back</string>
+    <string name="library_title">Add apps</string>
+    <string name="library_search">Search</string>
+    <string name="filter_games">Games</string>
+    <string name="filter_all">All apps</string>
+    <string name="recommended">Recommended</string>
+    <string name="added">Added</string>
+    <string name="add">Add</string>
+    <string name="add_app">Add app</string>
+    <string name="add_first_game">Add your first game</string>
+    <string name="empty_title">Your game library is empty</string>
+    <string name="empty_text">Import games and apps installed on this phone. Roblox is listed first if you have it.</string>
+    <string name="default_vm_name">Games</string>
+    <string name="no_apps_in_vm">No apps yet.</string>
+    <string name="engine_notice">The isolation engine is not ready yet. Apps start normally, without isolation.</string>
+    <string name="launch">Launch</string>
+    <string name="launch_failed">Could not launch this app.</string>
+    <string name="remove_from_library">Remove from library</string>
+    <string name="session_title">Session</string>
+    <string name="privacy_title">Privacy for this app</string>
+    <string name="policy_note">Saved now, applied by the isolation engine once it exists.</string>
+    <string name="iso_contacts">Hide contacts</string>
+    <string name="iso_sms">Hide SMS</string>
+    <string name="iso_device_id">Hide device ID</string>
+    <string name="iso_network">Block network</string>
+    <string name="host_battery">Battery %1$d%%</string>
+    <string name="host_temp_normal">Temperature: normal</string>
+    <string name="host_temp_warm">Temperature: elevated</string>
+    <string name="host_temp_hot">Temperature: high</string>
+    <string name="warn_hot">The phone is hot, the game may stutter.</string>
+    <string name="warn_battery">Low battery and the phone is not charging.</string>
+    <string name="ram_budget_title">Memory for virtual systems</string>
 </resources>
